@@ -1,3 +1,13 @@
+.model-picker {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #bfdbfe;
+  border-radius: 12px;
+  background: #eff6ff;
+}
+.model-picker label { display: grid; gap: 6px; min-width: 0; }
+.model-picker .text-button { margin: 6px 12px 0 0; }
+
 .job-tools {
   display: flex;
   flex-wrap: wrap;

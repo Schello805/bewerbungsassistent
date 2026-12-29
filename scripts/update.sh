@@ -60,20 +60,25 @@ update_repository() {
 }
 
 install_dependencies_and_build() {
-  log "Installiere/aktualisiere Node-Abhängigkeiten ..."
   if [[ "${APP_ONLY}" == true ]]; then
-    cd "${APP_DIR}" && npm ci --include=dev
-  else
-    runuser -u "${SERVICE_USER}" -- bash -lc "cd '${APP_DIR}' && npm ci"
+    cd "${APP_DIR}"
+    export NODE_ENV=production
+    npm ci --include=dev
+    npm run build -- --outDir dist-next --emptyOutDir
+    test -s dist-next/index.html
+    grep -Fq "r$(git rev-list --count HEAD)-$(git rev-parse --short HEAD)" dist-next/assets/*.js || fail "Frontend-Revision stimmt nicht mit Git überein."
+    rm -rf dist-previous
+    [[ ! -d dist ]] || mv dist dist-previous
+    mv dist-next dist
+    rm -rf dist-previous
+    return
   fi
+  log "Installiere/aktualisiere Node-Abhängigkeiten ..."
+  runuser -u "${SERVICE_USER}" -- bash -lc "cd '${APP_DIR}' && npm ci"
   success "Abhängigkeiten aktuell."
 
   log "Erstelle neuen Produktionsbuild ..."
-  if [[ "${APP_ONLY}" == true ]]; then
-    cd "${APP_DIR}" && rm -rf dist-next && npm run build -- --outDir dist-next --emptyOutDir && test -f dist-next/index.html && rm -rf dist-previous && { [[ ! -d dist ]] || mv dist dist-previous; } && mv dist-next dist && rm -rf dist-previous
-  else
-    runuser -u "${SERVICE_USER}" -- bash -lc "cd '${APP_DIR}' && rm -rf dist-next && npm run build -- --outDir dist-next --emptyOutDir && test -f dist-next/index.html && rm -rf dist-previous && { [[ ! -d dist ]] || mv dist dist-previous; } && mv dist-next dist && rm -rf dist-previous"
-  fi
+  runuser -u "${SERVICE_USER}" -- bash -lc "cd '${APP_DIR}' && rm -rf dist-next && npm run build -- --outDir dist-next --emptyOutDir && test -f dist-next/index.html && rm -rf dist-previous && { [[ ! -d dist ]] || mv dist dist-previous; } && mv dist-next dist && rm -rf dist-previous"
   success "Build erfolgreich."
 }
 

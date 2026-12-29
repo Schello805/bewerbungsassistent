@@ -1677,10 +1677,9 @@ function ApplicationShell() {
                 </button>
               ))}
             </div>
+            <ModelPicker key={provider} provider={provider} apiKey={apiKey.trim()}
+              enabled={!isApiKeyEditing && (hasApiKey || provider === 'OpenRouter')} />
             <div className="settings-grid">
-              {!isApiKeyEditing && (hasApiKey || provider === 'OpenRouter')
-                ? <ModelPicker key={provider} provider={provider} apiKey={apiKey.trim()} />
-                : <p className="field-note">API-Key speichern, um die Modelle zu laden.</p>}
               <label>
                 Anschreiben-Vorlage
                 <select value={voice} onChange={(event) => updateVoice(event.target.value)}>

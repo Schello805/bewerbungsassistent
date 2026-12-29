@@ -25,6 +25,7 @@ export function Footer() {
     : 'Update wird installiert ...');
   const [revision, setRevision] = useState(__APP_REVISION__);
   const [version, setVersion] = useState(__APP_VERSION__);
+  const outdatedUi = __APP_REVISION__ !== 'r0-dev' && revision !== __APP_REVISION__;
   const reconnectStarted = useRef(false);
 
   const waitForRestart = useCallback((targetRevision?: string | null) => {
@@ -215,8 +216,9 @@ export function Footer() {
         <div>
           <strong>Bewerbungsassistent</strong>
           <p>
-            Open Source · Version v{version} · Rev. {revision}
+            Open Source · {outdatedUi ? 'Server' : 'Version'} v{version} · Rev. {revision}
           </p>
+          {outdatedUi && <p role="alert">Oberfläche: v{__APP_VERSION__}. Versionen weichen ab. Bitte neu laden oder den Server-Build erneuern.</p>}
           {notice && <p role="alert" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{notice}</p>}
         </div>
         <nav aria-label="Rechtliche Links">
