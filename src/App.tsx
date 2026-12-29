@@ -87,7 +87,13 @@ type PersonalData = {
   closingName: string;
 };
 
+type Analysis = {
+  title: string; company: string; contact: string; address: string;
+  requirements: Array<{ requirement: string; matches: string[] }>;
+};
+
 type JobDetails = {
+  requirements?: Analysis['requirements'];
   recipient: string;
   contact: string;
   address: string;
@@ -215,9 +221,14 @@ function ApplicationShell() {
 
   const hasDraft = draft.trim().length > 0;
   const wordCount = useMemo(() => draft.trim().split(/\s+/).filter(Boolean).length, [draft]);
-  const jobDetails = useMemo(() => extractJobDetails(jobInput), [jobInput]);
-  const hasJobInput = jobInput.trim().length > 8;
-  const canCreateLetter = jobInput.trim().length > 8 && personalData.name.trim().length > 0;
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [busy, setBusy] = useState('');
+  const [jobError, setJobError] = useState('');
+  const [guide, setGuide] = useState('');
+  const jobDetails = makeDetails(jobInput, analysis);
+  const hasJobInput = Boolean(analysis?.requirements.length);
+  const locked = Boolean(busy || isGenerating || isComparing || isRewriting);
+  const canCreateLetter = Boolean(analysis?.title.trim() && personalData.name.trim() && !locked);
   const providerNeedsApiKey = provider !== 'Llama lokal';
   const hasApiKey = !providerNeedsApiKey || apiKey.trim().length > 0 || apiKeyProviders.includes(provider);
   const availableProviderCount = providerOptions.filter((option) => providerHasUsableKey(option, apiKeyProviders)).length;
@@ -229,7 +240,7 @@ function ApplicationShell() {
   const activeCandidate = candidates[Math.min(activeCandidateIndex, Math.max(candidates.length - 1, 0))];
   const bestCandidateIndex = getBestCandidateIndex(candidates);
   const profileEvidence = getProfileEvidence(profile);
-  const matchItems = useMemo(() => createMatchItems(jobInput, profileEvidence), [jobInput, profileEvidence]);
+  const matchItems = useMemo(() => analysis?.requirements ?? [], [analysis]);
   const matchedRequirementCount = matchItems.filter((item) => item.matches.length > 0).length;
   const matchingPercent = matchItems.length > 0 ? Math.round((matchedRequirementCount / matchItems.length) * 100) : 0;
   const cvSuggestions = useMemo(() => createCvSuggestions(jobInput, matchItems, profileEvidence), [jobInput, matchItems, profileEvidence]);
@@ -569,26 +580,68 @@ function ApplicationShell() {
     }
   }
 
+  function changeJob(value: string) {
+    setJobInput(value);
+    setAnalysis(null);
+    setCandidates([]);
+    setActiveLetterId(null);
+    setCostEstimate('');
+    setLetterStatus('');
+    setJobError('');
+  }
+
+  async function runJobTask(label: string, task: () => Promise<void>) {
+    setBusy(label);
+    setJobError('');
+    try { await task(); }
+    catch (error) { setJobError(error instanceof Error ? error.message : 'Vorgang fehlgeschlagen.'); }
+    finally { setBusy(''); }
+  }
+
+  async function requestJob(path: string, input: string) {
+    if (!hasApiKey) throw new Error('Bitte in den Einstellungen einen KI-Anbieter mit Zugang auswählen.');
+    const response = await fetch('/api/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, apiKey: apiKey.trim(), jobInput: input, personalData: { qualification: personalData.qualification }, evidence: profileEvidence }),
+    });
+    if (!response.ok) throw new Error((await readApiError(response)).error || 'KI-Anfrage fehlgeschlagen.');
+    return response.json();
+  }
+
+  function analyzeJob() {
+    return runJobTask('Anzeige wird analysiert …', async () => {
+      const input = await resolveJobInput(jobInput);
+      setJobInput(input);
+      setAnalysis(await requestJob('analyze-job', input));
+    });
+  }
+
+  function importJob(file: File) {
+    return runJobTask('Text wird ausgelesen …', async () => {
+      const form = new FormData();
+      form.append('file', file);
+      const response = await fetch('/api/import-job', { method: 'POST', body: form });
+      if (!response.ok) throw new Error((await readApiError(response)).error || 'Import fehlgeschlagen.');
+      const data = await response.json();
+      changeJob([jobInput.trim(), data.text].filter(Boolean).join('\n\n'));
+    });
+  }
+
+  function prepareInterview(input: string) {
+    return runJobTask('Gesprächsleitfaden wird erstellt …', async () => {
+      const data = await requestJob('interview', await resolveJobInput(input));
+      setGuide(data.text);
+    });
+  }
+
   async function createLetter() {
     setIsGenerating(true);
     setLetterStatus('');
+    setJobError('');
     setCandidates([]);
-    let fallbackJobDetails = extractJobDetails(jobInput);
     try {
-      const resolvedJobInput = await resolveJobInput(jobInput);
-      if (resolvedJobInput !== jobInput) {
-        setJobInput(resolvedJobInput);
-      }
-      const resolvedJobDetails = extractJobDetails(resolvedJobInput);
-      fallbackJobDetails = resolvedJobDetails;
-      console.log('[JobExtraction]', resolvedJobDetails);
-
-      if (!hasApiKey) {
-        setDraft(createDraft({ personalData, jobDetails: resolvedJobDetails, profile }));
-        setLetterStatus('Kein API-Key eingetragen. Lokale Vorlage erstellt.');
-        return;
-      }
-
+      const resolvedJobInput = jobInput;
+      const resolvedJobDetails = jobDetails;
       const response = await fetch('/api/generate-letter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -608,7 +661,7 @@ function ApplicationShell() {
       }
       const data = await response.json() as { text: string; warning?: string };
       const nextDraft = stabilizeGeneratedLetter(
-        cleanGeneratedLetter(data.text || createDraft({ personalData, jobDetails: resolvedJobDetails, profile })),
+        cleanGeneratedLetter(data.text),
         resolvedJobDetails,
         personalData,
       );
@@ -616,28 +669,26 @@ function ApplicationShell() {
       if (data.warning) {
         setLetterStatus(data.warning);
       }
-      setCostEstimate(estimateAiCost(provider, `${resolvedJobInput}\n${profileEvidence.join('\n')}`, nextDraft));
+      setCostEstimate(estimateAiCost(provider, resolvedJobInput + profileEvidence.join(' '), nextDraft, 2));
       setActiveLetterId(null);
     } catch (error) {
-      setDraft(createDraft({ personalData, jobDetails: fallbackJobDetails, profile }));
-      setLetterStatus(error instanceof Error ? `KI nicht verfügbar: ${error.message}` : 'KI nicht verfügbar. Lokale Vorlage erstellt.');
+      setJobError(error instanceof Error ? error.message : 'KI nicht verfügbar.');
+      return;
     } finally {
       setIsGenerating(false);
-      window.setTimeout(() => document.getElementById('editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     }
+    document.getElementById('editor')?.scrollIntoView({ behavior: 'smooth' });
   }
 
   async function compareProviders() {
     setIsComparing(true);
     setLetterStatus('KI-Vergleich läuft ...');
+    setJobError('');
     setCandidates([]);
     setActiveCandidateIndex(0);
     try {
-      const resolvedJobInput = await resolveJobInput(jobInput);
-      if (resolvedJobInput !== jobInput) {
-        setJobInput(resolvedJobInput);
-      }
-      const resolvedJobDetails = extractJobDetails(resolvedJobInput);
+      const resolvedJobInput = jobInput;
+      const resolvedJobDetails = jobDetails;
       const response = await fetch('/api/compare-letter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -666,7 +717,7 @@ function ApplicationShell() {
           ...candidate,
           score: evaluation.score,
           scoreReasons: evaluation.reasons,
-          costLabel: estimateAiCost(candidate.provider, `${resolvedJobInput}\n${profileEvidence.join('\n')}`, candidate.text),
+          costLabel: estimateAiCost(candidate.provider, `${resolvedJobInput}\n${profileEvidence.join('\n')}`, candidate.text, 2),
         };
       });
       setCandidates(cleanedCandidates);
@@ -676,12 +727,14 @@ function ApplicationShell() {
       if (bestGood) {
         setDraft(bestGood.text);
         setActiveLetterId(null);
-        setCostEstimate(estimateAiCost(bestGood.provider, `${resolvedJobInput}\n${profileEvidence.join('\n')}`, bestGood.text, cleanedCandidates.length));
+        setCostEstimate(estimateAiCost(bestGood.provider, `${resolvedJobInput}\n${profileEvidence.join('\n')}`, bestGood.text, cleanedCandidates.length * 2));
       }
-      setLetterStatus(bestGood ? 'KI-Vergleich fertig. Beste Version wurde markiert und übernommen.' : 'Keine KI-Version konnte erstellt werden.');
+      if (!bestGood) throw new Error(cleanedCandidates.map(item => item.error).filter(Boolean).join(' · ') || 'Keine KI-Version erstellt.');
+      setLetterStatus('KI-Vergleich fertig. Beste Version wurde übernommen.');
       window.setTimeout(() => document.getElementById('editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     } catch (error) {
-      setLetterStatus(error instanceof Error ? error.message : 'KI-Vergleich fehlgeschlagen.');
+      setJobError(error instanceof Error ? error.message : 'KI-Vergleich fehlgeschlagen.');
+      setLetterStatus('');
     } finally {
       setIsComparing(false);
     }
@@ -950,16 +1003,16 @@ function ApplicationShell() {
 
   async function resolveJobInput(input: string) {
     const url = extractUrl(input.trim());
-    if (!url || input.trim().replace(url, '').trim().length > 30) return input;
+    if (!url || input.replace(url, '').trim().length >= 120) return input;
 
     const response = await fetch('/api/fetch-job', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url }),
     });
-    if (!response.ok) return input;
-    const data = await response.json() as { job?: { title?: string; text?: string; url?: string } };
-    return [data.job?.title, data.job?.url, data.job?.text].filter(Boolean).join('\n\n') || input;
+    if (!response.ok) throw new Error((await readApiError(response)).error || 'Bitte die Anzeige als Text einfügen.');
+    const data = await response.json();
+    return [input, data.job.text].join('\n\n');
   }
 
   function ensureRecipientCompleted(action: Exclude<PendingExportAction, null>) {
@@ -991,6 +1044,10 @@ function ApplicationShell() {
         throw new Error(data.error ?? 'Anschreiben konnte nicht geladen werden.');
       }
       const data = await response.json() as { letter: SavedLetter };
+      const record = applications.find(item => item.letterId === id);
+      changeJob(record?.jobInput || '');
+      setAnalysis({ title: data.letter.title.replace(/^Bewerbung als /i, ''), company: record?.company || '', address: '', contact: '', requirements: [] });
+      setView('apply');
       setDraft(data.letter.text ?? '');
       setActiveLetterId(data.letter.id);
       setLetterStatus('Gespeicherte Version geladen.');
@@ -1184,11 +1241,35 @@ function ApplicationShell() {
               Stellenanzeige / Link
               <textarea
                 value={jobInput}
-                onChange={(event) => setJobInput(event.target.value)}
+                disabled={locked}
+                onChange={(event) => {
+                  if (draft && !window.confirm('Stelle wechseln und aktuellen Entwurf verwerfen?')) return;
+                  setDraft('');
+                  changeJob(event.target.value);
+                }}
                 placeholder="Link einfügen oder Stellenanzeige reinkopieren ..."
               />
             </label>
-            <div className="create-actions">
+            <div className="job-tools">
+              <label>Anzeige ergänzen (PDF, JPEG, PNG)
+                <input type="file" accept="application/pdf,image/png,image/jpeg" disabled={locked || hasDraft} onChange={event => {
+                  const file = event.target.files?.[0];
+                  if (file) void importJob(file);
+                  event.target.value = '';
+                }} />
+              </label>
+              <button type="button" className="button secondary" disabled={locked || !jobInput.trim()} onClick={analyzeJob}>Mit {provider} analysieren</button>
+            </div>
+            {analysis && <fieldset className="job-confirm" disabled={locked}>
+              <legend>Angaben prüfen und bei Bedarf korrigieren</legend>
+              {(['title', 'company', 'contact', 'address'] as const).map(key => (
+                <label key={key}>{{ title: 'Position *', company: 'Unternehmen', contact: 'Ansprechpartner', address: 'Adresse' }[key]}
+                  <input value={analysis[key]} onChange={event => setAnalysis({ ...analysis, [key]: event.target.value })} />
+                </label>
+              ))}
+            </fieldset>}
+            {analysis && !personalData.name.trim() && <p>Bitte zuerst deinen Namen in den Einstellungen speichern.</p>}
+            {analysis && <div className="create-actions">
               <button type="button" className="button primary big-action" onClick={createLetter} disabled={!canCreateLetter || isGenerating}>
                 <WandSparkles size={18} />
                 {isGenerating ? 'Anschreiben wird erstellt ...' : 'Anschreiben erstellen'}
@@ -1197,12 +1278,11 @@ function ApplicationShell() {
                 <RefreshCw size={18} />
                 {isComparing ? 'KI-Vergleich läuft ...' : 'KIs vergleichen'}
               </button>
-            </div>
-            <p className="compare-cost-note">
-              {availableProviderCount >= 2
-                ? 'Beim Vergleich wird jede verfügbare KI separat abgefragt. Dadurch können zusätzliche Kosten entstehen.'
-                : 'KI-Vergleich wird aktiv, sobald mindestens zwei KI-Anbieter nutzbar sind.'}
-            </p>
+            </div>}
+            <p className="compare-cost-note">Analyse und Gesprächsleitfaden: je eine KI-Anfrage. Entwurf und Prüfung: zwei Anfragen je Anbieter. Beim Vergleich entstehen so ggf. zusätzliche Kosten.</p>
+            {analysis && <button className="text-button" disabled={locked || !jobInput} onClick={() => prepareInterview(jobInput)}>Vorstellungsgespräch vorbereiten</button>}
+            {busy && <p role="status">{busy}</p>}
+            {jobError && <p className="alert alert-warning" role="alert">{jobError}</p>}
           </article>
 
         </section>
@@ -1276,6 +1356,7 @@ function ApplicationShell() {
         </section>
 
         <section id="editor" className="section editor-section">
+          {letterStatus && <p role="status">{letterStatus}</p>}
           <div className={draft ? 'editor-layout' : 'editor-layout is-empty'}>
             <div className="editor-toolbar">
               <span>{isGenerating ? 'Anschreiben wird erstellt ...' : draft ? `${wordCount} Wörter${activeLetterId ? ' · gespeicherte Version geöffnet' : ''}` : 'Noch kein Anschreiben erstellt'}</span>
@@ -1381,7 +1462,7 @@ function ApplicationShell() {
                           <button type="button" className="text-button" onClick={() => {
                             setDraft(activeCandidate.text);
                             setActiveLetterId(null);
-                            setCostEstimate(estimateAiCost(activeCandidate.provider, jobInput, activeCandidate.text, candidates.length));
+                            setCostEstimate(estimateAiCost(activeCandidate.provider, jobInput, activeCandidate.text, candidates.length * 2));
                             setLetterStatus(`${activeCandidate.provider} übernommen.`);
                           }}>Diese Version übernehmen</button>
                         )}
@@ -1414,6 +1495,8 @@ function ApplicationShell() {
                 <p className="eyebrow">Archiv</p>
                 <h2>Gespeicherte Versionen</h2>
                 <p>{letterStatus || 'Fertige Anschreiben werden hier gesammelt.'}</p>
+                {busy && <p role="status">{busy}</p>}
+                {jobError && <p role="alert">{jobError}</p>}
               </div>
               <button type="button" className="button primary" onClick={() => setView('apply')}>Neue Bewerbung</button>
             </div>
@@ -1426,7 +1509,7 @@ function ApplicationShell() {
                     <span>{letter.title}</span>
                     <small>{new Date(letter.updatedAt).toLocaleString('de-DE')} · {formatFileSize(letter.size)}</small>
                     <div className="saved-letter-actions">
-                      <button type="button" onClick={() => openLetter(letter.id)}>Öffnen</button>
+                      <button type="button" disabled={locked} onClick={() => openLetter(letter.id)}>Öffnen</button>
                       <button type="button" className="danger-button" onClick={() => deleteLetter(letter.id)}>Löschen</button>
                     </div>
                   </li>
@@ -1476,7 +1559,8 @@ function ApplicationShell() {
                       <select value={application.status} onChange={(event) => updateApplicationStatus(application.id, event.target.value as ApplicationStatus)}>
                         {applicationStatuses.map((status) => <option key={status}>{status}</option>)}
                       </select>
-                      {application.letterId && <button type="button" onClick={() => openLetter(application.letterId || '')}>Anschreiben öffnen</button>}
+                      {application.letterId && <button type="button" disabled={locked} onClick={() => openLetter(application.letterId || '')}>Anschreiben öffnen</button>}
+                      {application.jobInput && <button disabled={locked} onClick={() => prepareInterview(application.jobInput)}>Gespräch vorbereiten</button>}
                     </div>
                     <div className="application-meta-grid">
                       <label>
@@ -1834,6 +1918,7 @@ function ApplicationShell() {
         )}
       </main>
 
+      {guide && <InterviewGuide text={guide} close={() => setGuide('')} />}
       <Footer />
       {pendingExportAction && (
         <div className="modal-backdrop" role="presentation">
@@ -1866,6 +1951,33 @@ function ApplicationShell() {
       )}
     </div>
   );
+}
+
+function InterviewGuide({ text, close }: { text: string; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+
+  function printGuide() {
+    const target = window.open('', '_blank');
+    if (!target) {
+      window.alert('Zum PDF-Export bitte Pop-ups erlauben.');
+      return;
+    }
+    target.document.title = 'Gesprächsleitfaden';
+    target.document.body.style.cssText = 'white-space:pre-wrap; font:11pt/1.45 Arial; overflow-wrap:anywhere';
+    target.document.body.textContent = 'Gesprächsleitfaden\n\n' + text;
+    target.focus();
+    target.print();
+  }
+
+  return <dialog ref={dialog} onClose={close} className="interview-guide" aria-label="Gesprächsleitfaden">
+    <div className="job-tools">
+      <strong>Gesprächsleitfaden</strong>
+      <button className="button primary" onClick={printGuide}>Drucken / als PDF speichern</button>
+      <button className="button secondary" onClick={close}>Schließen</button>
+    </div>
+    <p>{text}</p>
+  </dialog>;
 }
 
 function LetterPreview({ text }: { text: string }) {
@@ -1977,140 +2089,20 @@ function formatSalutation(contact: string): string {
   if (/^frau\s+/i.test(trimmed)) {
     return `Sehr geehrte ${trimmed},`;
   }
-  const parts = trimmed.split(/\s+/);
-  if (parts.length >= 2) {
-    const firstName = parts[0].toLowerCase();
-    const lastName = parts.slice(1).join(' ');
-    const isLikelyFemale = /[ae]$/i.test(firstName) && !['luca', 'andrea', 'sascha'].includes(firstName);
-    return isLikelyFemale ? `Sehr geehrte Frau ${lastName},` : `Sehr geehrter Herr ${lastName},`;
-  }
-  return `Sehr geehrte(r) Frau/Herr ${trimmed},`;
+  return `Guten Tag ${trimmed},`;
 }
 
-function extractJobDetails(input: string): JobDetails {
-  const text = input.trim();
-  const url = extractUrl(text);
-  const companyFromUrl = url ? companyFromUrlString(url) : '';
-  const companyFromText = extractCompany(text);
-  const title = extractTitle(text, url);
-  const contact = extractContact(text);
-  const recipient = [companyFromText || companyFromUrl, contact].filter(Boolean).join('\n') || 'XXX Unternehmen\nXXX Ansprechpartner';
-  const source = extractJobSource(text, url);
-
+function makeDetails(text: string, analysis: Analysis | null): JobDetails {
+  const { title = '', company = '', contact = '', address = '' } = analysis ?? {};
   return {
-    recipient,
-    contact,
-    address: extractAddress(text),
-    subject: title ? `Bewerbung als ${title}` : 'Bewerbung',
+    title, company, contact, address,
+    requirements: analysis?.requirements,
+    recipient: [company, contact].filter(Boolean).join('\n'),
+    subject: title ? 'Bewerbung als ' + title : 'Bewerbung',
     salutation: formatSalutation(contact),
-    company: companyFromText || companyFromUrl,
-    title,
-    source,
+    source: extractJobSource(text, extractUrl(text)),
     requestedInfo: extractRequestedInfo(text),
   };
-}
-
-function createDraft({ personalData, jobDetails, profile }: { personalData: PersonalData; jobDetails: JobDetails; profile: ProfileData }) {
-  const date = new Intl.DateTimeFormat('de-DE').format(new Date());
-  const companyReference = jobDetails.company ? ` bei ${jobDetails.company}` : '';
-  const titleReference = jobDetails.title ? ` für die Position ${jobDetails.title}` : '';
-  const sourceReference = jobDetails.source ? ` auf ${jobDetails.source}` : '';
-  const requestedParagraphs = createRequestedInfoParagraphs(jobDetails.requestedInfo);
-  const profileParagraph = createProfileParagraph(profile, personalData);
-  const contactLine = [
-    personalData.email,
-    personalData.phone,
-    [personalData.street, personalData.city].filter(Boolean).join(', '),
-    personalData.website,
-  ].filter(Boolean).join(' · ');
-
-  return [
-    personalData.name,
-    personalData.qualification,
-    contactLine,
-    '────────────────────────────────────────',
-    '',
-    jobDetails.recipient,
-    jobDetails.address,
-    '',
-    `${personalData.location}, ${date}`,
-    '',
-    jobDetails.subject,
-    '',
-    jobDetails.salutation,
-    '',
-    `Ihre Ausschreibung${sourceReference}${titleReference}${companyReference} hat mein Interesse geweckt, weil sie Qualitätssicherung, Prozessverständnis und pragmatische Verbesserungsarbeit sinnvoll verbindet. Genau in diesem Umfeld arbeite ich gern: Anforderungen sauber aufnehmen, Standards verständlich machen und Verbesserungen so umsetzen, dass sie im Alltag tragen.`,
-    '',
-    profileParagraph,
-    '',
-    'In meinen bisherigen Aufgaben war mir wichtig, Prozesse nicht nur zu verwalten, sondern wirksam weiterzuentwickeln. Dazu gehören klare Kommunikation, nachvollziehbare Dokumentation, ein gutes Verständnis für Schnittstellen und die Fähigkeit, Anforderungen in konkrete nächste Schritte zu übersetzen.',
-    '',
-    `Für Ihr Unternehmen sehe ich meinen Mehrwert darin, Verantwortung zu übernehmen, Themen konsequent nachzuhalten und Teams im Alltag spürbar zu entlasten. Gerne bringe ich meine Erfahrung ein, um bestehende Abläufe zu stabilisieren, Verbesserungspotenziale sichtbar zu machen und neue Anforderungen strukturiert voranzubringen.`,
-    '',
-    ...requestedParagraphs,
-    requestedParagraphs.length > 0 ? '' : undefined,
-    'Ich freue mich darauf, Ihnen in einem persönlichen Gespräch zu zeigen, wie ich Ihr Team konkret unterstützen kann.',
-    '',
-    'Mit freundlichen Grüßen',
-    '',
-    getSignatureName(personalData),
-  ].filter((line) => line !== undefined).join('\n');
-}
-
-function createProfileParagraph(profile: ProfileData, personalData: PersonalData) {
-  const values = getCleanProfileEvidence(profile);
-  const qualityTerms = values.filter((value) => /qualität|qmb|vda|iso|audit/i.test(value)).slice(0, 5);
-  const processTerms = values.filter((value) => /prozess|lean|kaizen|kvp|fmea|8d|sap|excel|power bi/i.test(value)).slice(0, 2);
-  const qualification = personalData.qualification || values.find((value) => /betriebswirt|bachelor|master|techniker/i.test(value)) || 'erfahrener Bewerber';
-
-  if (qualityTerms.length > 0 || processTerms.length > 0) {
-    const qualityText = createQualityExperienceSentence(qualityTerms);
-    const processText = processTerms.length > 0
-      ? ` Ergänzend bringe ich Praxis in ${joinNaturalList(processTerms)} ein, um Verbesserungen greifbar und umsetzbar zu machen.`
-      : ' Verbesserungen verstehe ich dabei immer als praktische Arbeit an klaren Abläufen, verlässlicher Kommunikation und nachvollziehbaren Entscheidungen.';
-    return `Als ${qualification} verbinde ich betriebswirtschaftliches Denken mit einem sehr praktischen Blick auf Abläufe, Standards und Zusammenarbeit. ${qualityText}${processText}`;
-  }
-
-  return `Als ${qualification} verbinde ich analytisches Denken mit einer praxisnahen Arbeitsweise. Wichtig ist mir, Anforderungen verständlich zu machen, Prioritäten klar zu setzen und Verbesserungen so umzusetzen, dass sie im Alltag tatsächlich funktionieren.`;
-}
-
-function createQualityExperienceSentence(terms: string[]) {
-  const normalizedTerms = uniqueValues(terms);
-  const hasQualityManagement = normalizedTerms.some((value) => /qualitätsmanagement/i.test(value));
-  const hasQmb = normalizedTerms.some((value) => /qmb|qualitätsmanagementbeauftrag/i.test(value));
-  const auditTerms = normalizedTerms.filter((value) => /vda|iso|audit/i.test(value)).slice(0, 2);
-
-  if (hasQualityManagement || hasQmb || auditTerms.length > 0) {
-    const parts = [
-      hasQualityManagement ? 'im Qualitätsmanagement' : '',
-      hasQmb ? 'in der Rolle als Qualitätsmanagementbeauftragter' : '',
-      auditTerms.length > 0 ? `im Umgang mit ${joinNaturalList(auditTerms)}` : '',
-    ].filter(Boolean);
-    return `${capitalizeFirst(joinNaturalList(parts))} habe ich gelernt, Anforderungen in klare Standards, belastbare Dokumentation und praktikable Routinen zu übersetzen. So wird Qualität nicht nur beschrieben, sondern im Tagesgeschäft wirksam verankert.`;
-  }
-
-  return terms.length > 0
-    ? `Meine Erfahrung mit ${joinNaturalList(terms.slice(0, 3))} hilft mir, Anforderungen sauber zu strukturieren und Qualität im Tagesgeschäft wirksam zu verankern.`
-      : 'Mein Blick für Qualität, Standards und nachvollziehbare Abläufe hilft mir, Anforderungen sauber zu strukturieren.';
-}
-
-function getCleanProfileEvidence(profile: ProfileData) {
-  const rawValues = getProfileEvidence(profile);
-  const blocked = new Set(['herr', 'frau', 'befriedigend', 'fachschule', 'dokument', 'pdf', 'mustermann']);
-  return rawValues
-    .map((value) => value.trim())
-    .filter((value) => value.length >= 3 && !blocked.has(value.toLowerCase()))
-    .slice(0, 8);
-}
-
-function joinNaturalList(values: string[]) {
-  if (values.length <= 1) return values[0] || '';
-  if (values.length === 2) return `${values[0]} und ${values[1]}`;
-  return `${values.slice(0, -1).join(', ')} und ${values[values.length - 1]}`;
-}
-
-function capitalizeFirst(value: string) {
-  return value ? `${value.charAt(0).toUpperCase()}${value.slice(1)}` : '';
 }
 
 function getProfileEvidence(profile: ProfileData) {
@@ -2132,28 +2124,7 @@ function getProfileEvidence(profile: ProfileData) {
     ...(structured?.leadership ?? []),
     ...(structured?.quality ?? []),
     ...(structured?.tools ?? []),
-  ]).filter((value) => value.length >= 3).slice(0, 18);
-}
-
-function createMatchItems(jobInput: string, profileEvidence: string[]) {
-  const normalizedJob = jobInput.toLowerCase();
-  const requirementGroups = [
-    { label: 'Prozesse / Lean / CI', terms: ['prozess', 'lean', 'kaizen', 'kvp', 'optimierung', 'continuous improvement', '5s', 'smed', 'gemba', 'a3', 'oee', 'six sigma', 'shopfloor', 'wertstrom', 'change agent'] },
-    { label: 'Qualität / QS / Audits', terms: ['qualität', 'quality', 'qs', 'qmb', 'audit', 'iso', 'vda', 'iatf', 'sop', 'standard'] },
-    { label: 'Führung / Projektleitung', terms: ['leitung', 'führung', 'team', 'verantwortung', 'lead', 'head', 'projektmanagement', 'projektleitung', 'projektteam'] },
-    { label: 'Zahlen / Controlling / Reporting', terms: ['controlling', 'kennzahlen', 'kpi', 'reporting', 'analyse', 'business intelligence', 'bi'] },
-    { label: 'IT / Systeme / Tools', terms: ['sap', 'excel', 'power bi', 'digital', 'digitalisierung', 'system', 'erp', 'caq', 'crm', 'ms office'] },
-    { label: 'Methoden & Umsetzung', terms: ['audit', 'reklamation', 'fmea', '8d', 'standard', 'dokumentation', 'prüfung', 'maßnahme', 'schulung', 'workshop', 'psm'] },
-  ];
-
-  return requirementGroups
-    .filter((group) => group.terms.some((term) => normalizedJob.includes(term)))
-    .slice(0, 6)
-    .map((group) => ({
-      requirement: group.label,
-      matches: profileEvidence.filter((item) => group.terms.some((term) => item.toLowerCase().includes(term))).slice(0, 3),
-    }))
-    .concat(jobInput.trim() ? [] : [{ requirement: 'Stellenanzeige', matches: [] }]);
+  ]).filter((value) => value.length >= 3).slice(0, 100);
 }
 
 function createCvSuggestions(jobInput: string, matchItems: Array<{ requirement: string; matches: string[] }>, profileEvidence: string[]) {
@@ -2439,8 +2410,7 @@ function stabilizeGeneratedLetter(text: string, jobDetails: JobDetails, personal
   const withRecipient = stabilizeRecipientBlock(text, jobDetails);
   const withDate = stabilizeDateLine(withRecipient, location);
   const withSubject = stabilizeSubjectLine(withDate, jobDetails);
-  const withIntro = stabilizeIntroParagraph(withSubject, jobDetails);
-  return stabilizeClosingFormula(withIntro, signatureName);
+  return stabilizeClosingFormula(withSubject, signatureName);
 }
 
 function stabilizeRecipientBlock(text: string, jobDetails: JobDetails) {
@@ -2482,24 +2452,6 @@ function stabilizeSubjectLine(text: string, jobDetails: JobDetails) {
   const currentSubject = lines[subjectIndex].trim();
   if (currentSubject === jobDetails.subject && !isSuspiciousTitle(currentSubject) && currentSubject.length <= 110) return text;
   lines[subjectIndex] = jobDetails.subject;
-  return lines.join('\n');
-}
-
-function stabilizeIntroParagraph(text: string, jobDetails: JobDetails) {
-  const lines = text.split('\n');
-  const salutationIndex = lines.findIndex((line) => /^(sehr geehrte|guten tag)/i.test(line.trim()));
-  if (salutationIndex === -1) return text;
-  const introIndex = lines.findIndex((line, index) => index > salutationIndex && line.trim().length > 0);
-  if (introIndex === -1) return text;
-  const intro = lines[introIndex].trim();
-  const titleMissing = Boolean(jobDetails.title && !intro.toLowerCase().includes(jobDetails.title.toLowerCase()));
-  const companyMissing = Boolean(jobDetails.company && !intro.toLowerCase().includes(jobDetails.company.toLowerCase()));
-  if (!isSuspiciousIntro(intro) && !titleMissing && !companyMissing) return text;
-
-  const sourceReference = jobDetails.source ? ` auf ${jobDetails.source}` : '';
-  const titleReference = jobDetails.title ? ` für die Position ${jobDetails.title}` : '';
-  const companyReference = jobDetails.company ? ` bei ${jobDetails.company}` : '';
-  lines[introIndex] = `Ihre Ausschreibung${sourceReference}${titleReference}${companyReference} hat mein Interesse geweckt, weil sie Qualitätssicherung, Prozessverständnis und pragmatische Verbesserungsarbeit sinnvoll verbindet. Genau in diesem Umfeld arbeite ich gern: Anforderungen sauber aufnehmen, Standards verständlich machen und Verbesserungen so umsetzen, dass sie im Alltag tragen.`;
   return lines.join('\n');
 }
 
@@ -2556,35 +2508,8 @@ function extractRequestedInfo(text: string): RequestedInfo[] {
     .map(([info]) => info);
 }
 
-function createRequestedInfoParagraphs(requestedInfo: RequestedInfo[]) {
-  const paragraphs: Record<RequestedInfo, string> = {
-    salary: 'Meine Gehaltsvorstellung liegt bei XXX EUR brutto jährlich.',
-    startDate: 'Mein frühestmöglicher Eintrittstermin ist der XXX.',
-    availability: 'Meine aktuelle Kündigungsfrist beträgt XXX; ich bin voraussichtlich ab XXX verfügbar.',
-    reference: 'Die in der Ausschreibung genannte Referenznummer/Kennziffer lautet: XXX.',
-    documents: 'Die gewünschten Anlagen und Nachweise reiche ich vollständig ein: XXX.',
-    motivation: 'Meine besondere Motivation für diese Position ist XXX.',
-  };
-
-  return requestedInfo.map((info) => paragraphs[info]);
-}
-
 function extractUrl(text: string) {
   return text.match(/https?:\/\/\S+/i)?.[0] ?? '';
-}
-
-function companyFromUrlString(url: string) {
-  try {
-    const hostname = new URL(url).hostname.replace(/^www\./, '');
-    const jobBoards = ['xing.com', 'linkedin.com', 'stepstone.de', 'indeed.com', 'indeed.de', 'monster.de', 'arbeitsagentur.de', 'stellenanzeigen.de', 'heyjobs.co', 'join.com'];
-    if (jobBoards.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`))) {
-      return '';
-    }
-    const name = hostname.split('.')[0].replaceAll('-', ' ');
-    return titleCase(name);
-  } catch {
-    return '';
-  }
 }
 
 function extractJobSource(text: string, url: string) {
@@ -2601,163 +2526,6 @@ function extractJobSource(text: string, url: string) {
   return sources.find(([, pattern]) => pattern.test(haystack))?.[0] ?? '';
 }
 
-function extractCompany(text: string) {
-  const primaryText = getPrimaryJobText(text);
-  const normalized = primaryText.replace(/\s+/g, ' ');
-
-  // 1. Ausdrückliche Beschriftung "Unternehmen: / Firma: / Arbeitgeber:"
-  const labelMatch = primaryText.match(/(?:Unternehmen|Firma|Arbeitgeber|Company)\s*[:-]\s*([^\n]{2,80})/i)?.[1];
-  if (labelMatch) {
-    const val = cleanRecipientValue(labelMatch.replace(/\s*(?:Standort|Kontakt|Aufgaben):?.*$/i, ''));
-    if (val.length >= 2 && !/^(wir|das|ein|uns|ihr)\b/i.test(val)) return val;
-  }
-
-  // 2. URL-Parameter wie ?company=mondiag oder ?company=mustergmbh
-  const urlCompanyMatch = text.match(/[?&]company=([a-z0-9_-]+)/i)?.[1];
-  if (urlCompanyMatch) {
-    let name = urlCompanyMatch;
-    if (name.toLowerCase().endsWith('ag')) name = `${name.slice(0, -2)} AG`;
-    else if (name.toLowerCase().endsWith('gmbh')) name = `${name.slice(0, -4)} GmbH`;
-    return cleanRecipientValue(name.charAt(0).toUpperCase() + name.slice(1));
-  }
-
-  // 3. Echte Rechtsform im Text (z. B. Mondi AG, Siemens AG, etc.)
-  const legalMatch = primaryText.match(/([A-ZÄÖÜ][\wÄÖÜäöüß&.,' -]{1,60}\s(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|AG|SE|KG|OHG|UG|e\.V\.|Group|Holding|Ltd\.?|Inc\.?))/)?.[1];
-  if (legalMatch && !/^(das|die|ihr|uns|wir)\b/i.test(legalMatch.trim())) {
-    return cleanRecipientValue(legalMatch);
-  }
-
-  // 4. "Erfolg von [Firma]" oder "Team von [Firma]" oder "bei [Firma] in [Ort]"
-  const vonMatch = normalized.match(/(?:Erfolg|Zukunft|Wachstum|Team|Mitarbeitenden)\s+von\s+([A-ZÄÖÜ][\wÄÖÜäöüß&.,' -]{2,40})/)?.[1];
-  if (vonMatch) {
-    const candidate = cleanRecipientValue(vonMatch.replace(/[,.;].*$/, ''));
-    if (!/^(uns|unserem|unserer|den|dem|denen)\b/i.test(candidate)) return candidate;
-  }
-  const xingCompany = normalized.match(/bei\s+([A-ZÄÖÜ][\wÄÖÜäöüß&.,' -]{2,80})\s+in\s+[A-ZÄÖÜ]/)?.[1];
-  if (xingCompany) return cleanRecipientValue(xingCompany);
-
-  // 5. Echte kurze Überschrift "Über uns" / "Das Unternehmen" gefolgt von Firmenname
-  const lines = primaryText.split('\n').map((line) => line.trim()).filter(Boolean);
-  const aboutIndex = lines.findIndex((line) => line.length < 35 && /^(?:über uns|das unternehmen|unser unternehmen|wer wir sind|about us)\s*:?$/i.test(line));
-  if (aboutIndex >= 0 && lines[aboutIndex + 1] && lines[aboutIndex + 1].length < 70 && !/^(wir|sie|uns|stellen|job|aufgaben|beitrag)/i.test(lines[aboutIndex + 1])) {
-    return cleanRecipientValue(lines[aboutIndex + 1]);
-  }
-
-  return '';
-}
-
-function extractContact(text: string) {
-  const stopWords = /^(wir|ihr|sie|unsere|uns|das|die|der|ein|eine|bei|mit|fuer|für|nach|ihre|deine|diese|alle|fragen|bewerbung)\b/i;
-
-  // 1. "wenden Sie sich gerne an [Name]" oder "Fragen... an [Name]" oder "Kontaktperson ist [Name]"
-  const turnToMatch = text.match(/(?:wenden\s+Sie\s+sich(?:\s+gerne)?\s+an|Fragen\s+.*?an|Kontakt(?:person)?(?:\s+ist)?)\s+([A-ZÄÖÜ][a-zäöüß]+(?:\s+[A-ZÄÖÜ][a-zäöüß]+){1,2})/i);
-  if (turnToMatch && !stopWords.test(turnToMatch[1].trim())) {
-    return cleanRecipientValue(turnToMatch[1]);
-  }
-
-  // 2. Explizite Anrede: Frau / Herr [Name]
-  const salutationMatch = text.match(/\b(Frau|Herr)\s+([A-ZÄÖÜ][a-zäöüß-]+(?:\s+[A-ZÄÖÜ][a-zäöüß-]+){1,2})/);
-  if (salutationMatch) {
-    return `${salutationMatch[1]} ${salutationMatch[2]}`.trim();
-  }
-
-  // 3. Zeile mit "Kontakt:" direkt gefolgt von einem Namen auf derselben Zeile
-  const sameLineContact = text.match(/(?:Ansprechpartner(?:in)?|Kontakt|Recruiter(?:in)?|Personal)\s*[:-]\s*([A-ZÄÖÜ][a-zäöüß]+(?:\s+[A-ZÄÖÜ][a-zäöüß]+){1,2})(?:\r?\n|$)/);
-  if (sameLineContact && !stopWords.test(sameLineContact[1].trim())) {
-    return cleanRecipientValue(sameLineContact[1]);
-  }
-
-  return '';
-}
-
-function extractAddress(text: string) {
-  const labelMatch = text.match(/(?:Adresse|Anschrift)\s*[:-]\s*([^\n]+(?:\n[^\n]+){0,2})/i)?.[1];
-  const address = labelMatch || text.match(/([A-ZÄÖÜ][\wÄÖÜäöüß. -]+\s+\d+[a-zA-Z]?,?\s*\n?\s*\d{5}\s+[A-ZÄÖÜ][\wÄÖÜäöüß -]+)/)?.[0];
-  return address?.split('\n').map((line) => line.trim()).filter(Boolean).join('\n') ?? '';
-}
-
-function cleanRecipientValue(value: string) {
-  return value
-    .replace(/\s+\|\s+.*$/, '')
-    .replace(/\s+-\s+.*$/, '')
-    .replace(/\b(?:Website|Job merken|Suchauftrag erstellen|Zur Arbeitg(?:eber)?|Ähnliche Jobs)\b.*$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function extractTitle(text: string, url: string) {
-  const primaryText = getPrimaryJobText(text);
-  const normalized = primaryText.replace(/\s+/g, ' ');
-  const xingTitle = primaryText.match(/^(.{4,100}?)\s+\|\s+XING Jobs/im)?.[1]
-    || primaryText.match(/Bewirb Dich als ['"“”]([^'"“”]{4,100})['"“”]/i)?.[1];
-  if (xingTitle) return cleanTitle(xingTitle);
-  const titleBeforeTasks = normalized.match(/([A-ZÄÖÜ][\wÄÖÜäöüß /&.,'-]{3,90}\s+\(m\/w\/d\))\s*Das sind Ihre Aufgaben/i)?.[1];
-  if (titleBeforeTasks) return cleanTitle(titleBeforeTasks);
-  const qualityEngineerTitle = normalized.match(/\b((?:Senior\s+)?Qualitätsingenieur(?:in)?(?:\s+\(m\/w\/d\))?)/i)?.[1];
-  if (qualityEngineerTitle) return cleanTitle(qualityEngineerTitle);
-  const headTitle = normalized.match(/\b(Head of [A-ZÄÖÜ][\wÄÖÜäöüß /&.,'-]{3,80})(?:\s+\(m\/w\/d\))?/i)?.[1];
-  if (headTitle) return cleanTitle(headTitle);
-  const leaderTitle = normalized.match(/\b((?:Leiter(?!platten)|Leitung|Bereichsleiter|Teamleiter|Manager|Quality Manager|Qualitätsmanager)\b[\wÄÖÜäöüß /&.,'-]{3,80})(?:\s+\(m\/w\/d\))?/i)?.[1];
-  if (leaderTitle) return cleanTitle(leaderTitle);
-  const titleFromText = primaryText.match(/(?:Position|Stelle)\s+([^\n.]{4,80})/i)?.[1]?.trim();
-  if (titleFromText) return cleanTitle(titleFromText);
-
-  if (url) {
-    try {
-      const path = new URL(url).pathname.split('/').filter(Boolean).pop() ?? '';
-      return cleanTitle(titleCase(path.replace(/[-_]/g, ' ')));
-    } catch {
-      return '';
-    }
-  }
-
-  return cleanTitle(primaryText.split('\n').find((line) => line.trim().length > 6)?.trim() ?? '');
-}
-
-function getPrimaryJobText(text: string) {
-  const markers = [
-    'Ähnliche Jobs',
-    'Gehalts-Prognose',
-    'Unternehmens-Details',
-    'Alle Stellenangebote',
-    'Ingenieur Jobs in der Nähe',
-  ];
-  let primary = text;
-  for (const marker of markers) {
-    const index = primary.indexOf(marker);
-    if (index > 120) {
-      primary = primary.slice(0, index);
-    }
-  }
-  return primary || text;
-}
-
-function cleanTitle(value: string) {
-  const roleWords = /\b(leitung|leiter(?!platten)|head|manager|quality|qualität|qualitaet|sicherung|auditor|projekt|controller|controlling|prozess|operations|operative|sachbearbeiter|ingenieur|specialist|lead)\b/i;
-  let cleaned = value
-    .replace(/\b\d{5,}\b/g, ' ')
-    .replace(/\b(?:xing|linkedin|stepstone|indeed)\b/gi, ' ')
-    .replace(/\b(?:Website|Job merken|Suchauftrag erstellen|Zur Arbeitg(?:eber)?|Ähnliche Jobs|Neu · Gestern|Gestern veröffentlicht)\b/gi, ' ')
-    .replace(/\s*\(.*?\)\s*/g, ' ')
-    .replace(/['"“”]+/g, ' ')
-    .replace(/\bBuechenbach\b/gi, ' ')
-    .replace(/Qualitaet/gi, 'Qualität')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const parts = cleaned.split(/\s+[-–]\s+/).map((part) => part.trim()).filter(Boolean);
-  if (parts.length > 1 && roleWords.test(parts[0])) {
-    cleaned = parts[0];
-  }
-  const roleMatch = cleaned.match(roleWords);
-  if (roleMatch && roleMatch.index && roleMatch.index > 0 && roleMatch.index < 35) {
-    const prefix = cleaned.slice(0, roleMatch.index).trim();
-    if (!/^senior$/i.test(prefix)) {
-      cleaned = cleaned.slice(roleMatch.index).trim();
-    }
-  }
-  return cleaned ? `${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}`.slice(0, 90) : '';
-}
-
 function isSuspiciousRecipientLine(value: string) {
   return /website|job merken|suchauftrag|zur arbeitg|ähnliche jobs|gehalts-prognose|geschätzte|stellenanzeige|xing|linkedin|stepstone/i.test(value)
     || value.length > 140;
@@ -2767,16 +2535,6 @@ function isSuspiciousTitle(value: string) {
   return /website|job merken|suchauftrag|zur arbeitg|ähnliche jobs|geschätzte|unternehmens-details| bei .* bei /i.test(value)
     || value.length > 120
     || /['"]\s+bei/i.test(value);
-}
-
-function isSuspiciousIntro(value: string) {
-  return /website|job merken|suchauftrag|zur arbeitg|ähnliche jobs|geschätzte|unternehmens-details| bei .* bei /i.test(value)
-    || value.length > 520
-    || /bei\s+(?:Website|Xing|LinkedIn|StepStone|Indeed)\w+/i.test(value);
-}
-
-function titleCase(value: string) {
-  return value.replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function slugify(value: string) {

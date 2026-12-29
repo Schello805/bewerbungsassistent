@@ -80,6 +80,7 @@ install_base_packages() {
   fi
 
   if [[ "${SKIP_APT}" == "auto" ]] \
+    && command -v tesseract >/dev/null 2>&1 \
     && command -v curl >/dev/null 2>&1 \
     && command -v git >/dev/null 2>&1 \
     && command -v gpg >/dev/null 2>&1 \
@@ -96,7 +97,7 @@ install_base_packages() {
     update || fail "APT-Paketlisten konnten nicht aktualisiert werden. Prüfe Netzwerk/DNS oder starte erneut mit: SKIP_APT=1 bash install-bewerbungsassistent.sh"
 
   log "Installiere Basispakete ..."
-  DEBIAN_FRONTEND=noninteractive timeout 240 apt-get install -y ca-certificates curl git gnupg build-essential \
+  DEBIAN_FRONTEND=noninteractive timeout 240 apt-get install -y ca-certificates curl git gnupg build-essential tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
     || fail "Basispakete konnten nicht installiert werden."
   success "Basispakete installiert."
 }

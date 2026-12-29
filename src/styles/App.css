@@ -1,3 +1,28 @@
+.job-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.job-tools label, .job-tools input { min-width: 0; max-width: 100%; }
+.job-confirm {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+.job-confirm legend { font-size: 1rem; font-weight: 600; }
+.interview-guide {
+  width: min(94vw, 780px);
+  max-height: 85vh;
+  border: none;
+  border-radius: 16px;
+  padding: 0 24px 24px;
+}
+.interview-guide::backdrop { background: #10233b80; }
+.interview-guide .job-tools { position: sticky; top: 0; padding: 16px 0; background: white; }
+.interview-guide p { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 :root {
   color: #172033;
   background: #f5f3ee;

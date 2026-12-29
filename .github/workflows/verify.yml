@@ -1,0 +1,47 @@
+name: Test und Docker
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Image bauen und testen
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build --build-arg BUILD_COUNT="$(git rev-list --count HEAD)" --build-arg BUILD_HASH="$(git rev-parse --short HEAD)" -t "$image:$GITHUB_SHA" .
+          docker run -d --name smoke -p 127.0.0.1:8080:80 "$image:$GITHUB_SHA"
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8080/api/health
+          docker rm -f smoke
+      - name: Geprüftes Image veröffentlichen
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:latest"
+          docker push "$IMAGE:latest"

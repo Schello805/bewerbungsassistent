@@ -200,6 +200,7 @@ export function Footer() {
           <button type="button" className={updateAvailable ? 'footer-update has-update' : 'footer-update'} onClick={updateAvailable ? runUpdate : () => checkUpdate(true)} disabled={isUpdating}>
             <RefreshCw size={15} /> {isUpdating ? 'Update läuft ...' : status}
           </button>
+          <a href="/aenderungen.html" target="_blank" rel="noreferrer">Änderungen</a>
           <a href="/datenschutz">Datenschutz</a>
           <a href={githubUrl} target="_blank" rel="noreferrer" className="github-link">
             <GithubIcon /> GitHub

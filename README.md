@@ -2,6 +2,19 @@
 
 Lokale Netzwerk-App zum Erstellen, Vergleichen, Bearbeiten und Verwalten von Bewerbungsanschreiben. Unterlagen, Stammdaten, Einstellungen, API-Keys und gespeicherte Anschreiben liegen zentral auf dem eigenen Server in SQLite und lokalen Dateien.
 
+## Von der Anzeige zum Gespräch
+
+1. Link oder vollständige Anzeige einfügen. Bei blockierten Seiten (z. B. Indeed HTTP 403) den Text ergänzen oder Screenshots (PNG/JPEG) bzw. ein Text-PDF importieren. Dateien bis 10 MB werden lokal ausgelesen, der Text wird angehängt. Für Scans einen Screenshot verwenden.
+2. „Analysieren“ sendet Anzeige und Profilbelege an den gewählten Anbieter. Treffer und Empfänger prüfen. Das Matching ist eine KI-Einschätzung, keine Einstellungswahrscheinlichkeit.
+3. „Anschreiben erstellen“ oder Vergleich starten. Je Anbieter zwei KI-Anfragen für Entwurf und Prüfung; bei Fehlern keine Ersatzvorlage. Angaben vor Versand selbst prüfen.
+4. „Gespräch vorbereiten“ in der Bewerbung oder im Archiv nutzt die Anzeige und das aktuelle Profil (eine weitere Anfrage). Über den Druckdialog als PDF speichern, bevor der Leitfaden geschlossen wird.
+
+Für bestehende Ubuntu-Installationen: `sudo apt install tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng`. Das Docker-Image enthält die OCR bereits.
+
+## Qualität und Veröffentlichungen
+
+`npm run verify` mit Node 22 nach `npm ci`: Tests mit temporärer Datenbank und simulierter KI, Lint, Produktionsbuild. GitHub Actions prüft Pull Requests und main, startet das Docker-Image zum Healthcheck und veröffentlicht nach erfolgreichem Push auf main `ghcr.io/schello805/bewerbungsassistent` mit Commit-SHA und `latest`. Für private Images benötigt CapRover Registry-Zugang. Kein automatischer Rollout. Änderungen im Footer verlinkt; bei Releases `public/aenderungen.html` ergänzen.
+
 ## Funktionen
 
 - Stammdaten zentral in SQLite speichern
