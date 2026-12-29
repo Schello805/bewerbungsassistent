@@ -34,6 +34,24 @@ test('Anonymisierter XING-Fall: Senior bleibt, unbelegte Fähigkeiten zählen ni
   assert.equal(confirmedDetails(result).subject, 'Bewerbung als ' + role);
 });
 
+test('StepStone: Personalberatung, Rolle, Kontakt und Kennziffer statt URL und Satzfragmenten', async () => {
+  const input = [
+    'https://www.stepstone.de/stellenangebote--Director-Service-m-w-d-123-inline.html',
+    'Director Service (m/w/d) Unternehmen aus dem Bereich Technik',
+    'Unser Mandant sucht eine Führungskraft für den bundesweiten Service.',
+    'Kontakt', 'Bitte bewerben Sie sich unter der Kennziffer P1111126.',
+    'Für Fragen steht Ihnen Alex Muster unter der Tel. 0123 zur Verfügung.',
+    'Beispiel Personalberatung GmbH', 'Beispielweg 35', '22085 Hamburg',
+  ].join('\n');
+  const analysis = await analyze(input, [], async prompt => {
+    assert.doesNotMatch(prompt, /inline\.html/);
+    return JSON.stringify({ title: 'Der zweiten Führungsebene verantworten Sie', company: 'aus-dem-Bereich-Service-m-w-d', contact: 'Wenn diese Herausforderung', requirements: [{ requirement: 'Führung' }] });
+  });
+  const details = confirmedDetails(analysis);
+  assert.equal(details.subject, 'Bewerbung als Director Service – Kennziffer P1111126');
+  assert.equal(details.recipient, 'Beispiel Personalberatung GmbH\nAlex Muster\nBeispielweg 35\n22085 Hamburg');
+});
+
 test('Fehler und zu kurze Antworten erzeugen keinen Ersatzbrief', async () => {
   await assert.rejects(analyze(body, [], async () => 'Fehler'), /unlesbar/);
   await assert.rejects(reviewedLetter(body, async () => 'kurz'), /vollständiges/);

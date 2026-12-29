@@ -88,11 +88,13 @@ type PersonalData = {
 };
 
 type Analysis = {
+  reference?: string;
   title: string; company: string; contact: string; address: string;
   requirements: Array<{ requirement: string; matches: string[] }>;
 };
 
 type JobDetails = {
+  reference?: string;
   requirements?: Analysis['requirements'];
   recipient: string;
   contact: string;
@@ -1262,9 +1264,11 @@ function ApplicationShell() {
             </div>
             {analysis && <fieldset className="job-confirm" disabled={locked}>
               <legend>Angaben prüfen und bei Bedarf korrigieren</legend>
-              {(['title', 'company', 'contact', 'address'] as const).map(key => (
-                <label key={key}>{{ title: 'Position *', company: 'Unternehmen', contact: 'Ansprechpartner', address: 'Adresse' }[key]}
-                  <input value={analysis[key]} onChange={event => setAnalysis({ ...analysis, [key]: event.target.value })} />
+              {(['title', 'company', 'contact', 'reference', 'address'] as const).map(key => (
+                <label key={key}>{{ title: 'Position *', company: 'Empfänger / Personalberatung', contact: 'Ansprechpartner', address: 'Adresse', reference: 'Kennziffer' }[key]}
+                  {key === 'address'
+                    ? <textarea rows={2} value={analysis.address} onChange={event => setAnalysis({ ...analysis, address: event.target.value })} />
+                    : <input value={analysis[key] ?? ''} onChange={event => setAnalysis({ ...analysis, [key]: event.target.value })} />}
                 </label>
               ))}
             </fieldset>}
@@ -2098,7 +2102,8 @@ function makeDetails(text: string, analysis: Analysis | null): JobDetails {
     title, company, contact, address,
     requirements: analysis?.requirements,
     recipient: [company, contact].filter(Boolean).join('\n'),
-    subject: title ? 'Bewerbung als ' + title : 'Bewerbung',
+    reference: analysis?.reference?.trim(),
+    subject: title ? 'Bewerbung als ' + title.trim() + (analysis?.reference?.trim() ? ' – Kennziffer ' + analysis.reference.trim() : '') : 'Bewerbung',
     salutation: formatSalutation(contact),
     source: extractJobSource(text, extractUrl(text)),
     requestedInfo: extractRequestedInfo(text),
@@ -2172,7 +2177,7 @@ function createQualityChecks(draft: string, jobDetails: JobDetails, profileEvide
   const titleFromSubject = subjectLine.replace(/^bewerbung\s+als\s+/i, '').trim();
   const titleForCheck = jobDetails.title || titleFromSubject;
   const hasSubject = /^bewerbung\s+als\s+.{3,}/i.test(subjectLine.trim());
-  const hasCleanSubject = hasSubject && !/\s[-–]\s|job[- ]?id|kennziffer|xing|linkedin|stepstone|alpha-engineering|gmbh|ag|kg/i.test(subjectLine);
+  const hasCleanSubject = hasSubject && !/\b(job[- ]?id|xing|linkedin|stepstone|gmbh|ag|kg)\b/i.test(subjectLine);
   const hasJobReference = Boolean(titleForCheck && normalizedDraft.includes(titleForCheck.toLowerCase().slice(0, 12)));
   const placeholderHint = hasRecipientPlaceholder
     ? 'Empfängerblock enthält noch XXX. Bitte Unternehmen, Ansprechpartner und Adresse ergänzen.'
