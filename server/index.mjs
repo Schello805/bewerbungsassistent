@@ -198,10 +198,12 @@ app.get('/api/update-status', async (_request, response) => {
 });
 
 app.post('/api/update', async (request, response) => {
+  if (!request.is('application/json')) {
+    return response.status(415).json({ error: 'Veraltete Oberfläche. Seite neu laden oder Update einmalig über scripts/update.sh starten.' });
+  }
   if (process.env.UPDATE_PASSWORD && request.body?.password !== process.env.UPDATE_PASSWORD) {
     return response.status(403).json({ error: 'Update-Passwort falsch.' });
   }
-  if (!request.is('application/json')) return response.sendStatus(415);
   if (updateInProgress) {
     response.status(409).json({ error: 'Update läuft bereits.', targetRevision: updateTargetRevision });
     return;

@@ -47,6 +47,9 @@ test('Isolierte API: Analyse, Korrektur, zweite Prüfung und Gespräch', { timeo
     assert.ok(response.ok, result.error);
     return result;
   }
+  const legacy = await fetch('http://127.0.0.1:' + port + '/api/update', { method: 'POST' });
+  assert.equal(legacy.status, 415);
+  assert.match((await legacy.json()).error, /Veraltete Oberfläche/);
   await assert.rejects(post('update', {}), /Passwort falsch/);
   const catalog = await post('models', input);
   assert.equal(catalog.models[0].id, 'test:local');

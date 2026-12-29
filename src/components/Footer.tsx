@@ -12,6 +12,14 @@ type AppInfo = {
   bootId?: string | null;
 };
 
+async function readUpdateResponse(response: Response) {
+  const data = await response.json().catch(() => null);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error(`Keine gültige Antwort vom Update-Dienst (HTTP ${response.status}). Bitte die Seite neu laden und den Server prüfen.`);
+  }
+  return data;
+}
+
 export function Footer() {
   const [notice, setNotice] = useState('');
   const [passwordRequired, setPasswordRequired] = useState(false);
@@ -90,7 +98,7 @@ export function Footer() {
     if (showStatus) setStatus('Prüfe Update ...');
     try {
       const response = await fetch('/api/update-status', { cache: 'no-store' });
-      const data = await response.json() as {
+      const data = await readUpdateResponse(response) as {
         passwordRequired?: boolean;
         updateAvailable?: boolean;
         behind?: number;
@@ -128,8 +136,10 @@ export function Footer() {
       }
       setUpdateAvailable(Boolean(data.updateAvailable));
       setStatus(data.updateAvailable ? 'Update installieren' : 'Aktuell · Prüfen');
-    } catch {
-      setStatus('Updateprüfung nicht möglich');
+    } catch (error) {
+      setUpdateAvailable(false);
+      setNotice(error instanceof Error ? error.message : 'Updateprüfung nicht möglich.');
+      setStatus('Erneut prüfen');
     }
   }, [revision, waitForRestart]);
 
@@ -177,7 +187,7 @@ export function Footer() {
     try {
       logUpdateFlow('update-start-click', { revision, version });
       const response = await fetch('/api/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
-      const data = await response.json() as {
+      const data = await readUpdateResponse(response) as {
         message?: string;
         error?: string;
         updated?: boolean;
