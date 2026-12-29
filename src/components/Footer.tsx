@@ -6,12 +6,16 @@ const pendingUpdateKey = 'bewerbungsassistent.pendingUpdateRevision';
 const legacyPendingBootKey = 'bewerbungsassistent.pendingUpdateBootId';
 
 type AppInfo = {
+  updateError?: string;
   revision?: string | null;
   version?: string | null;
   bootId?: string | null;
 };
 
 export function Footer() {
+  const [notice, setNotice] = useState('');
+  const [passwordRequired, setPasswordRequired] = useState(false);
+  const confirmation = useRef<HTMLDialogElement>(null);
   const [status, setStatus] = useState('Update prüfen');
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -32,8 +36,17 @@ export function Footer() {
 
     window.setTimeout(() => {
       const poll = async () => {
+        const stop = (message: string) => {
+          clearPendingUpdateRevision();
+          reconnectStarted.current = false;
+          setMaintenanceVisible(false);
+          setNotice(message);
+          setStatus('Update prüfen');
+          setUpdateAvailable(false);
+        };
+        if (Date.now() - startedAt > 310000) return stop('Neustart nicht bestätigt. Bitte Deployment-Logs prüfen.');
         try {
-          const response = await fetch('/api/app-info', { cache: 'no-store' });
+          const response = await fetch('/api/app-info', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
           logUpdateFlow('poll-response', { ok: response.ok, status: response.status, targetRevision });
           if (response.ok) {
             const data = await response.json() as AppInfo;
@@ -41,7 +54,8 @@ export function Footer() {
             if (data.revision) setRevision(data.revision);
             if (data.version) setVersion(data.version);
 
-            const targetReached = targetRevision ? data.revision === targetRevision : true;
+            if (data.updateError) return stop(data.updateError);
+            const targetReached = targetRevision && data.revision === targetRevision;
 
             if (targetReached) {
               clearPendingUpdateRevision();
@@ -71,11 +85,12 @@ export function Footer() {
     }, 1600);
   }, []);
 
-  const checkUpdate = useCallback(async (showStatus = true) => {
+  const checkUpdate = useCallback(async function check(showStatus = true): Promise<void> {
     if (showStatus) setStatus('Prüfe Update ...');
     try {
-      const response = await fetch('/api/update-status');
+      const response = await fetch('/api/update-status', { cache: 'no-store' });
       const data = await response.json() as {
+        passwordRequired?: boolean;
         updateAvailable?: boolean;
         behind?: number;
         updating?: boolean;
@@ -83,6 +98,14 @@ export function Footer() {
         error?: string;
       };
       logUpdateFlow('update-status', data);
+      if (!response.ok || data.error) {
+        setNotice(data.error || 'Updateprüfung fehlgeschlagen.');
+        setStatus('Erneut prüfen');
+        setUpdateAvailable(false);
+        return;
+      }
+      setPasswordRequired(Boolean(data.passwordRequired));
+      setNotice('');
       if (data.updating) {
         if (data.targetRevision && data.targetRevision === revision && !getPendingUpdateRevision()) {
           setStatus('Aktuell');
@@ -98,13 +121,14 @@ export function Footer() {
         setMaintenanceMessage(data.targetRevision
           ? `Update läuft bereits. Ich warte auf Rev. ${data.targetRevision} ...`
           : 'Update läuft bereits. Ich warte, bis der Dienst neu gestartet ist ...');
-        waitForRestart(data.targetRevision);
+        if (data.targetRevision) waitForRestart(data.targetRevision);
+        else window.setTimeout(() => void check(false), 2000);
         return;
       }
       setUpdateAvailable(Boolean(data.updateAvailable));
-      setStatus(data.updateAvailable ? `Update verfügbar (${data.behind})` : 'Aktuell');
+      setStatus(data.updateAvailable ? 'Update installieren' : 'Aktuell · Prüfen');
     } catch {
-      if (showStatus) setStatus('Updateprüfung nicht möglich');
+      setStatus('Updateprüfung nicht möglich');
     }
   }, [revision, waitForRestart]);
 
@@ -143,14 +167,15 @@ export function Footer() {
     checkUpdate(false);
   }, [checkUpdate, loadAppInfo, waitForRestart]);
 
-  async function runUpdate() {
+  async function runUpdate(password: string) {
+    setNotice('');
     setIsUpdating(true);
     setStatus('Update läuft ...');
     setMaintenanceVisible(true);
     setMaintenanceMessage('Update wird vorbereitet. Bitte diese Seite offen lassen ...');
     try {
       logUpdateFlow('update-start-click', { revision, version });
-      const response = await fetch('/api/update', { method: 'POST' });
+      const response = await fetch('/api/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
       const data = await response.json() as {
         message?: string;
         error?: string;
@@ -167,21 +192,18 @@ export function Footer() {
           : 'Update wird installiert. Der Dienst startet gleich neu ...');
         waitForRestart(data.targetRevision);
       } else {
+        setUpdateAvailable(false);
         setMaintenanceVisible(false);
         clearPendingUpdateRevision();
         reconnectStarted.current = false;
       }
     } catch (error) {
       logUpdateFlow('update-error', error);
-      if (error instanceof TypeError) {
-        setMaintenanceMessage('Verbindung wurde während des Updates unterbrochen. Ich verbinde automatisch neu ...');
-        waitForRestart();
-      } else {
-        setMaintenanceVisible(false);
-        clearPendingUpdateRevision();
-        reconnectStarted.current = false;
-        setStatus(error instanceof Error ? error.message : 'Update fehlgeschlagen.');
-      }
+      setMaintenanceVisible(false);
+      clearPendingUpdateRevision();
+      reconnectStarted.current = false;
+      setNotice(error instanceof Error ? error.message : 'Update fehlgeschlagen.');
+      setStatus('Update installieren');
     } finally {
       setIsUpdating(false);
     }
@@ -195,9 +217,10 @@ export function Footer() {
           <p>
             Open Source · Version v{version} · Rev. {revision}
           </p>
+          {notice && <p role="alert" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{notice}</p>}
         </div>
         <nav aria-label="Rechtliche Links">
-          <button type="button" className={updateAvailable ? 'footer-update has-update' : 'footer-update'} onClick={updateAvailable ? runUpdate : () => checkUpdate(true)} disabled={isUpdating}>
+          <button type="button" className={updateAvailable ? 'footer-update has-update' : 'footer-update'} onClick={() => updateAvailable ? confirmation.current?.showModal() : checkUpdate(true)} disabled={isUpdating}>
             <RefreshCw size={15} /> {isUpdating ? 'Update läuft ...' : status}
           </button>
           <a href="/aenderungen.html" target="_blank" rel="noreferrer">Änderungen</a>
@@ -207,6 +230,22 @@ export function Footer() {
           </a>
         </nav>
       </footer>
+      <dialog ref={confirmation} className="interview-guide" aria-label="Update installieren" onClose={event => event.currentTarget.querySelector('form')?.reset()}>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const password = String(new FormData(event.currentTarget).get('password') || '');
+          confirmation.current?.close();
+          void runUpdate(password);
+        }}>
+          <h2>Update installieren?</h2>
+          <p>Die App startet neu. Bitte vorher alle offenen Entwürfe speichern.</p>
+          {passwordRequired && <label>Update-Passwort<input type="password" name="password" required autoComplete="off" /></label>}
+          <div className="job-tools">
+            <button type="button" className="button secondary" onClick={() => confirmation.current?.close()}>Abbrechen</button>
+            <button className="button primary">Jetzt installieren</button>
+          </div>
+        </form>
+      </dialog>
 
       {maintenanceVisible ? (
         <div className="update-maintenance-backdrop" role="status" aria-live="polite">

@@ -1,4 +1,5 @@
 import express from 'express';
+import { defaults, listModels } from './models.mjs';
 import multer from 'multer';
 import mammoth from 'mammoth';
 import Database from 'better-sqlite3';
@@ -32,6 +33,7 @@ const runtimeBootId = crypto.randomUUID();
 const runtimeStartedAt = new Date().toISOString();
 const runtimeAppInfo = await readRuntimeAppInfo();
 let updateInProgress = false;
+let updateError = '';
 let updateTargetRevision = null;
 const updateLogs = [];
 
@@ -112,7 +114,7 @@ app.get('/api/health', (_request, response) => {
 
 app.get('/api/app-info', async (_request, response) => {
   response.set('Cache-Control', 'no-store');
-  response.json(await getAppInfo());
+  response.json({ ...await getAppInfo(), updateError });
 });
 
 app.get('/api/documents', async (_request, response, next) => {
@@ -175,18 +177,38 @@ app.get('/api/settings', (_request, response, next) => {
   }
 });
 
-app.get('/api/update-status', async (_request, response) => {
-  const status = await getUpdateStatus();
-  response.json(status);
+app.post('/api/models', async (request, response) => {
+  const { provider } = request.body;
+  const key = request.body.apiKey?.trim() || getProviderApiKey(provider);
+  if (providerRequiresApiKey(provider) && !key && provider !== 'OpenRouter') throw new Error('Bitte zuerst den API-Key speichern.');
+  const models = await listModels(provider, key);
+  response.json({ models, selected: getSetting('model:' + provider, ''), defaultModel: defaults.get(provider) });
 });
 
-app.post('/api/update', async (_request, response) => {
+app.put('/api/models', (request, response) => {
+  const { provider, model } = request.body;
+  if (!defaults.has(provider) || typeof model !== 'string' || model.length > 256 || /\s/.test(model)) throw new Error('Ungültige Modellauswahl.');
+  setSetting('model:' + provider, model);
+  response.json({ ok: true });
+});
+
+app.get('/api/update-status', async (_request, response) => {
+  const status = await getUpdateStatus();
+  response.set('Cache-Control', 'no-store').json({ ...status, passwordRequired: Boolean(process.env.UPDATE_PASSWORD) });
+});
+
+app.post('/api/update', async (request, response) => {
+  if (process.env.UPDATE_PASSWORD && request.body?.password !== process.env.UPDATE_PASSWORD) {
+    return response.status(403).json({ error: 'Update-Passwort falsch.' });
+  }
+  if (!request.is('application/json')) return response.sendStatus(415);
   if (updateInProgress) {
     response.status(409).json({ error: 'Update läuft bereits.', targetRevision: updateTargetRevision });
     return;
   }
 
   updateInProgress = true;
+  updateError = '';
   updateLogs.length = 0;
   addUpdateLog('Update gestartet.');
   try {
@@ -201,6 +223,7 @@ app.post('/api/update', async (_request, response) => {
     response.status(202).json({ ...plan, logs: updateLogs.slice(-12) });
     void finishSelfUpdate(plan).catch((error) => {
       const message = formatUpdateError(error);
+      updateError = message;
       updateInProgress = false;
       updateTargetRevision = null;
       addUpdateLog(`Fehler: ${message}`);
@@ -1153,10 +1176,10 @@ async function restoreBackup(backup) {
 async function getUpdateStatus() {
   try {
     addUpdateLog('GitHub wird auf Updates geprüft.');
-    const current = await gitOutput(['rev-parse', '--short', 'HEAD']);
+    const current = runtimeAppInfo.commitHash || await gitOutput(['rev-parse', '--short', 'HEAD']);
     await gitOutput(['fetch', 'origin', 'main']);
     const remote = await gitOutput(['rev-parse', '--short', 'origin/main']);
-    const behindText = await gitOutput(['rev-list', '--count', 'HEAD..origin/main']);
+    const behindText = await gitOutput(['rev-list', '--count', current + '..origin/main']);
     const behind = Number(behindText || 0);
     return {
       ok: true,
@@ -1175,7 +1198,7 @@ async function getUpdateStatus() {
       updating: updateInProgress,
       targetRevision: updateTargetRevision,
       logs: updateLogs.slice(-12),
-      error: error instanceof Error ? error.message : 'Update-Status konnte nicht geprüft werden.',
+      error: 'Update nicht prüfbar. Git-Installation, Schreibrechte und Verbindung zu GitHub prüfen.',
     };
   }
 }
@@ -1212,11 +1235,11 @@ async function readRuntimeAppInfo() {
 async function prepareSelfUpdate() {
   addUpdateLog('Remote-Stand wird geladen.');
   await gitOutput(['fetch', 'origin', 'main']);
-  const before = await gitOutput(['rev-parse', '--short', 'HEAD']);
+  const before = runtimeAppInfo.commitHash || await gitOutput(['rev-parse', '--short', 'HEAD']);
   const remote = await gitOutput(['rev-parse', '--short', 'origin/main']);
   const remoteCount = await gitOutput(['rev-list', '--count', 'origin/main']);
   const targetRevision = `r${remoteCount}-${remote}`;
-  const behind = Number(await gitOutput(['rev-list', '--count', 'HEAD..origin/main']) || 0);
+  const behind = Number(await gitOutput(['rev-list', '--count', before + '..origin/main']) || 0);
 
   if (behind === 0) {
     updateInProgress = false;
@@ -1231,7 +1254,8 @@ async function prepareSelfUpdate() {
 }
 
 async function finishSelfUpdate(plan) {
-  await execInRoot('bash', ['scripts/update.sh', '--app-only'], 240000);
+  await createServerBackup('manual');
+  await execInRoot('bash', ['scripts/update.sh', '--app-only', plan.targetRevision.split('-')[1]], 240000);
   const current = await gitOutput(['rev-parse', '--short', 'HEAD']);
   addUpdateLog(`Update installiert: ${plan.before} → ${current}.`);
   setTimeout(() => process.exit(0), 1200);
@@ -1258,7 +1282,7 @@ function formatUpdateError(error) {
   if (/git|fast-forward|fetch|pull/i.test(cleanMessage)) {
     return 'Update konnte den GitHub-Stand nicht sauber übernehmen. Bitte erneut versuchen oder scripts/update.sh auf dem Server ausführen.';
   }
-  return cleanMessage.slice(0, 220) || 'Update fehlgeschlagen. Bitte Server-Logs prüfen.';
+  return 'Update fehlgeschlagen. Bitte Schreibrechte, Speicherplatz und Server-Logs prüfen.';
 }
 
 async function gitOutput(args) {
@@ -1574,20 +1598,22 @@ function normalizeLetterParagraphs(text) {
 }
 
 async function generateWithProvider({ provider, apiKey, prompt }) {
+  if (!defaults.has(provider)) throw new Error('Unbekannter Anbieter.');
+  const model = getSetting('model:' + provider, '') || defaults.get(provider);
   if (provider === 'Llama lokal') {
-    return generateOllama({ prompt });
+    return generateOllama({ prompt, model });
   }
   if (provider === 'Anthropic') {
-    return generateAnthropic({ apiKey, prompt });
+    return generateAnthropic({ apiKey, prompt, model });
   }
   if (provider === 'Google Gemini') {
-    return generateGemini({ apiKey, prompt });
+    return generateGemini({ apiKey, prompt, model });
   }
   if (provider === 'Mistral AI') {
     return generateChatCompletion({
       url: 'https://api.mistral.ai/v1/chat/completions',
       apiKey,
-      model: 'mistral-small-latest',
+      model,
       prompt,
     });
   }
@@ -1595,19 +1621,19 @@ async function generateWithProvider({ provider, apiKey, prompt }) {
     return generateChatCompletion({
       url: 'https://openrouter.ai/api/v1/chat/completions',
       apiKey,
-      model: 'openai/gpt-4o-mini',
+      model,
       prompt,
     });
   }
-  return generateOpenAI({ apiKey, prompt });
+  return generateOpenAI({ apiKey, prompt, model });
 }
 
-async function generateOllama({ prompt }) {
+async function generateOllama({ prompt, model }) {
   const response = await fetch(process.env.OLLAMA_URL || 'http://127.0.0.1:11434/api/generate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: process.env.OLLAMA_MODEL || 'llama3.1',
+      model,
       prompt,
       stream: false,
       options: { temperature: 0.4 },
@@ -1617,7 +1643,7 @@ async function generateOllama({ prompt }) {
   return data.response || '';
 }
 
-async function generateOpenAI({ apiKey, prompt }) {
+async function generateOpenAI({ apiKey, prompt, model }) {
   const response = await fetch('https://api.openai.com/v1/responses', {
     method: 'POST',
     headers: {
@@ -1625,16 +1651,15 @@ async function generateOpenAI({ apiKey, prompt }) {
       'content-type': 'application/json',
     },
     body: JSON.stringify({
-      model: 'gpt-4.1-mini',
+      model,
       input: prompt,
-      temperature: 0.4,
     }),
   });
   const data = await parseProviderResponse(response);
   return data.output_text || data.output?.flatMap((item) => item.content ?? []).map((part) => part.text).filter(Boolean).join('\n') || '';
 }
 
-async function generateAnthropic({ apiKey, prompt }) {
+async function generateAnthropic({ apiKey, prompt, model }) {
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -1643,9 +1668,8 @@ async function generateAnthropic({ apiKey, prompt }) {
       'content-type': 'application/json',
     },
     body: JSON.stringify({
-      model: 'claude-3-5-haiku-latest',
+      model,
       max_tokens: 2200,
-      temperature: 0.4,
       messages: [{ role: 'user', content: prompt }],
     }),
   });
@@ -1653,10 +1677,10 @@ async function generateAnthropic({ apiKey, prompt }) {
   return data.content?.map((part) => part.text).filter(Boolean).join('\n') || '';
 }
 
-async function generateGemini({ apiKey, prompt }) {
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+async function generateGemini({ apiKey, prompt, model }) {
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.4 },

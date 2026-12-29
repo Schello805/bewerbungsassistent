@@ -10,10 +10,13 @@ import { join } from 'node:path';
 test('Isolierte API: Analyse, Korrektur, zweite Prüfung und Gespräch', { timeout: 20000 }, async context => {
   const folder = await mkdtemp(join(tmpdir(), 'bewerbung-test-'));
   const prompts = [];
+  const models = [];
   const provider = createServer(async (request, response) => {
+    if (request.url === '/api/tags') return response.end(JSON.stringify({ models: [{ name: 'test:local' }] }));
     let payload = '';
     for await (const chunk of request) payload += chunk;
     prompts.push(JSON.parse(payload).prompt);
+    models.push(JSON.parse(payload).model);
     const answers = [
       JSON.stringify({ title: 'Estimator', requirements: [{ requirement: 'Kostenplanung', matches: [] }] }),
       'Entwurf zur Prüfung',
@@ -26,7 +29,7 @@ test('Isolierte API: Analyse, Korrektur, zweite Prüfung und Gespräch', { timeo
   await once(provider, 'listening');
   const app = spawn(process.execPath, ['server/index.mjs'], {
     env: { PATH: process.env.PATH, NODE_ENV: 'production', HOST: '127.0.0.1', PORT: '0',
-      STORAGE_DIR: folder, OLLAMA_URL: 'http://127.0.0.1:' + provider.address().port },
+      STORAGE_DIR: folder, UPDATE_PASSWORD: 'test', OLLAMA_URL: 'http://127.0.0.1:' + provider.address().port + '/api/generate' },
   });
   context.after(async () => {
     provider.close();
@@ -38,12 +41,18 @@ test('Isolierte API: Analyse, Korrektur, zweite Prüfung und Gespräch', { timeo
   const port = String(output[0]).match(/localhost:(\d+)/)?.[1];
   assert.ok(port);
   const input = { provider: 'Llama lokal', jobInput: 'MEP Estimator – Data Centre Construction. Prepare cost estimates for data centres, check budgets and coordinate with engineering teams.', personalData: { name: 'Test' } };
-  async function post(path, data) {
-    const response = await fetch('http://127.0.0.1:' + port + '/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+  async function post(path, data, method = 'POST') {
+    const response = await fetch('http://127.0.0.1:' + port + '/api/' + path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
     const result = await response.json();
     assert.ok(response.ok, result.error);
     return result;
   }
+  await assert.rejects(post('update', {}), /Passwort falsch/);
+  const catalog = await post('models', input);
+  assert.equal(catalog.models[0].id, 'test:local');
+  await post('models', { provider: input.provider, model: 'test:local' }, 'PUT');
+  await post('models', { provider: 'OpenAI', model: 'test-cloud' }, 'PUT');
+  assert.equal((await post('models', input)).selected, 'test:local');
   const analysis = await post('analyze-job', input);
   assert.equal(analysis.title, 'Estimator');
   const letter = await post('generate-letter', { ...input, jobDetails: { title: 'MEP Estimator' } });
@@ -52,4 +61,5 @@ test('Isolierte API: Analyse, Korrektur, zweite Prüfung und Gespräch', { timeo
   assert.match(prompts[2], /Entwurf zur Prüfung/);
   assert.match((await post('interview', input)).text, /Kostenschätzung/);
   assert.equal(prompts.length, 4);
+  assert.deepEqual(models, Array(4).fill('test:local'));
 });

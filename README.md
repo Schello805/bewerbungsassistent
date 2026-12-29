@@ -11,6 +11,10 @@ Lokale Netzwerk-App zum Erstellen, Vergleichen, Bearbeiten und Verwalten von Bew
 
 Für bestehende Ubuntu-Installationen: `sudo apt install tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng`. Das Docker-Image enthält die OCR bereits.
 
+## KI-Modell wählen
+
+Unter Einstellungen → KI & Vorlagen den Anbieter auswählen und den API-Key speichern. Die App lädt den Modellkatalog des Anbieters, bei Ollama die installierten Modelle. Ein Wechsel wird sofort pro Anbieter gespeichert. Nicht alle gelisteten Modelle unterstützen Textanfragen. Das gewählte Modell gilt auch für Vergleiche, Analyse und Gesprächsvorbereitung. Die Kostenanzeige ist nur ein Rechenbeispiel.
+
 ## Qualität und Veröffentlichungen
 
 `npm run verify` mit Node 22 nach `npm ci`: Tests mit temporärer Datenbank und simulierter KI, Lint, Produktionsbuild. GitHub Actions prüft Pull Requests und main, startet das Docker-Image zum Healthcheck und veröffentlicht nach erfolgreichem Push auf main `ghcr.io/schello805/bewerbungsassistent` mit Commit-SHA und `latest`. Für private Images benötigt CapRover Registry-Zugang. Kein automatischer Rollout. Änderungen im Footer verlinkt; bei Releases `public/aenderungen.html` ergänzen.
@@ -191,7 +195,7 @@ Das Updatescript führt automatisch aus:
 - Healthcheck ausführen
 - Status und URL ausgeben
 
-In der Webapp kann zusätzlich der Update-Button im Footer genutzt werden. Dafür muss die App aus einem Git-Checkout laufen und Zugriff auf das Repository haben. Nach einem erfolgreichen Update startet der Serverprozess neu.
+Im Footer „Aktuell · Prüfen“ und bei verfügbarer Version „Update installieren“ wählen. Vorher Entwürfe speichern. Die App erstellt ein Server-Backup, aktualisiert den Git-Checkout auf main per Fast-Forward, baut die Anwendung und wartet auf die neue Revision. Voraussetzung: schreibbarer Checkout und systemd mit Restart=always wie im Installer. Bei Fehlern: journalctl -u bewerbungsassistent. Optional UPDATE_PASSWORD als Umgebungsvariable des Dienstes setzen, um die Installation zusätzlich abzufragen. App nur in geschütztem Netzwerk betreiben.
 
 Die Rev.-Nummer im Footer wird beim Laden der App aus dem aktuellen Git-Stand des Servers berechnet (`r<Commit-Anzahl>-<Commit-Hash>`). Nach einem Update oder Push mit anschließendem Server-Update zeigt der Footer automatisch die neue Revision.
 

@@ -1,6 +1,7 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Download, ExternalLink, FileUp, KeyRound, Link2, RefreshCw, Save, Scissors, Trash2, WandSparkles, XCircle } from 'lucide-react';
 import { Footer } from './components/Footer';
+import { ModelPicker } from './components/ModelPicker';
 import { LegalPage } from './components/LegalPage';
 import { providerOptions, voiceOptions } from './data/workflow';
 import { legalPages } from './pages/legalContent';
@@ -1677,6 +1678,9 @@ function ApplicationShell() {
               ))}
             </div>
             <div className="settings-grid">
+              {!isApiKeyEditing && (hasApiKey || provider === 'OpenRouter')
+                ? <ModelPicker key={provider} provider={provider} apiKey={apiKey.trim()} />
+                : <p className="field-note">API-Key speichern, um die Modelle zu laden.</p>}
               <label>
                 Anschreiben-Vorlage
                 <select value={voice} onChange={(event) => updateVoice(event.target.value)}>
@@ -2283,7 +2287,7 @@ function estimateAiCost(provider: string, inputText: string, outputText: string,
   const estimatedUsd = ((inputTokens * price.input) + (outputTokens * price.output)) / 1_000_000 * requests;
   const estimatedEur = estimatedUsd * 0.93;
   const requestText = requests > 1 ? ` · ${requests} Abfragen` : '';
-  return `Ca. ${estimatedEur.toLocaleString('de-DE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 4, maximumFractionDigits: 4 })}${requestText} · grob geschätzt (${inputTokens + outputTokens} Tokens je Basislauf).`;
+  return `Beispielkosten zum Basistarif: ${estimatedEur.toLocaleString('de-DE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 4, maximumFractionDigits: 4 })}${requestText} · nicht modellspezifisch.`;
 }
 
 function estimateTokens(text: string) {

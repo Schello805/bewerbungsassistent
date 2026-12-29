@@ -9,6 +9,8 @@ APP_ONLY=false
 
 if [[ "${1:-}" == "--app-only" ]]; then
   APP_ONLY=true
+  APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+  TARGET="${2:-origin/main}"
 fi
 
 log() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
@@ -41,6 +43,11 @@ update_repository() {
   log "Hole aktuelle Version von GitHub ..."
   allow_git_directory
   git -C "${APP_DIR}" fetch origin "${BRANCH}"
+  if [[ "${APP_ONLY}" == true ]]; then
+    [[ "$(git -C "${APP_DIR}" branch --show-current)" == main ]] || fail "Update nur auf main möglich."
+    git -C "${APP_DIR}" merge --ff-only "${TARGET}"
+    return
+  fi
   git -C "${APP_DIR}" checkout "${BRANCH}"
   git -C "${APP_DIR}" pull --ff-only origin "${BRANCH}" 2>/dev/null || {
     warn "Fast-Forward nicht möglich (z. B. nach Bereinigung der Git-Historie). Setze Arbeitsstand auf origin/${BRANCH} zurück ..."
@@ -55,7 +62,7 @@ update_repository() {
 install_dependencies_and_build() {
   log "Installiere/aktualisiere Node-Abhängigkeiten ..."
   if [[ "${APP_ONLY}" == true ]]; then
-    cd "${APP_DIR}" && npm ci
+    cd "${APP_DIR}" && npm ci --include=dev
   else
     runuser -u "${SERVICE_USER}" -- bash -lc "cd '${APP_DIR}' && npm ci"
   fi
