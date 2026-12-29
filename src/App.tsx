@@ -1261,7 +1261,7 @@ function ApplicationShell() {
                   event.target.value = '';
                 }} />
               </label>
-              <button type="button" className="button secondary" disabled={locked || !jobInput.trim()} onClick={analyzeJob}>Mit {provider} analysieren</button>
+              <button type="button" className="button secondary" disabled={locked || !jobInput.trim()} onClick={analyzeJob}>Mit KI analysieren</button>
             </div>
             {analysis && <fieldset className="job-confirm" disabled={locked}>
               <legend>Angaben prüfen und bei Bedarf korrigieren</legend>
