@@ -67,10 +67,11 @@ test('Isolierte API: Analyse, Korrektur, zweite Prüfung und Gespräch', { timeo
   assert.match((await post('interview', input)).text, /Kostenschätzung/);
   assert.equal(prompts.length, 4);
   assert.deepEqual(models, Array(4).fill('test:local'));
-  assert.doesNotMatch(prompts[1], /Betriebsleitung erst/);
   await post('generate-letter', { ...input, jobInput: 'Leitung Qualitätsmanagement und Qualitätssicherung. Sie koordinieren interne Audits und arbeiten mit der Produktion an der Ursachenanalyse.', jobDetails: { title: 'Leitung Qualitätsmanagement' } });
-  for (const prompt of prompts.slice(4)) {
-    assert.match(prompt, /Qualitätsmanagementbeauftragter \(QMB\) in den ersten Satz/);
-    assert.match(prompt, /Betriebsleitung erst/);
+  await post('rewrite-letter', { ...input, text: letter.text, mode: 'modern', jobDetails: { title: 'MEP Estimator' } });
+  assert.match(prompts[6], /Prepare cost estimates/);
+  for (const prompt of [prompts[1], prompts[2], ...prompts.slice(4)]) {
+    assert.match(prompt, /Gewichte die Kernaufgaben/);
+    assert.doesNotMatch(prompt, /QMB\) in den ersten Satz|Betriebsleitung erst|vor allgemeine Führungserfahrung/);
   }
 });

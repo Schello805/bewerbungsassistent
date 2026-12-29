@@ -82,7 +82,7 @@ export async function analyze(input, evidence, generate) {
 export async function reviewedLetter(prompt, generate) {
   const draft = await generate(prompt);
   if (!draft.trim()) throw new Error('Die KI hat keinen Entwurf geliefert.');
-  const result = await generate(prompt + '\nRedaktionelle Zweitprüfung: Überarbeite diesen Entwurf. Prüfe den ersten Satz anhand der Einstiegsvorgaben und stelle die fachlich passendste belegte Praxiserfahrung vor allgemeine Führungserfahrung. Gleiche jede Tatsachenbehauptung mit dem Profil ab. Entferne erfundene Erfolge, Floskeln und Wiederholungen. Verbinde konkrete Aufgaben mit belegten Tätigkeiten und deren Nutzen. Nur den vollständigen Brief ausgeben.\n' + draft);
+  const result = await generate(prompt + '\nRedaktionelle Zweitprüfung: Überarbeite diesen Entwurf. Prüfe unabhängig vom Entwurf, welche belegte Erfahrung die zentrale Aufgabe der Anzeige am besten trifft, und richte den Einstieg daran aus. Gleiche jede Tatsachenbehauptung mit dem Profil ab. Entferne erfundene Erfolge, Floskeln und Wiederholungen. Verbinde konkrete Aufgaben mit belegten Tätigkeiten und deren Nutzen. Nur den vollständigen Brief ausgeben.\n' + draft);
   if (!/^\s*\**Bewerbung\b/im.test(result) || !/mit freundlichen grüßen/i.test(result) || result.trim().split(/\s+/).length < 100) {
     throw new Error('Die KI lieferte kein vollständiges Anschreiben. Bitte erneut versuchen oder Anbieter wechseln.');
   }

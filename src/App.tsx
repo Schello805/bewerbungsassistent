@@ -764,6 +764,7 @@ function ApplicationShell() {
           voice,
           promptNotes,
           personalData,
+          jobInput,
           jobDetails,
           text: draft,
         }),
