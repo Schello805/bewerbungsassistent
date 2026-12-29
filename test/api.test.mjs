@@ -22,6 +22,8 @@ test('Isolierte API: Analyse, Korrektur, zweite Prüfung und Gespräch', { timeo
       'Entwurf zur Prüfung',
       'Bewerbung als Estimator\n\nSehr geehrte Damen und Herren,\n\nKostenplanung verlangt Genauigkeit. ' + 'Ein Beispiel aus der Praxis. '.repeat(48) + '\n\nMit freundlichen Grüßen\n\nTest',
       'Frage zur Kostenschätzung',
+      'Entwurf Qualitätsmanagement',
+      'Bewerbung als Leitung Qualitätsmanagement\n\nSehr geehrte Damen und Herren,\n\nAls Qualitätsmanagementbeauftragter ' + 'Ein Beispiel aus der Praxis. '.repeat(48) + '\n\nMit freundlichen Grüßen\n\nTest',
     ];
     response.end(JSON.stringify({ response: answers[prompts.length - 1] }));
   });
@@ -65,4 +67,10 @@ test('Isolierte API: Analyse, Korrektur, zweite Prüfung und Gespräch', { timeo
   assert.match((await post('interview', input)).text, /Kostenschätzung/);
   assert.equal(prompts.length, 4);
   assert.deepEqual(models, Array(4).fill('test:local'));
+  assert.doesNotMatch(prompts[1], /Betriebsleitung erst/);
+  await post('generate-letter', { ...input, jobInput: 'Leitung Qualitätsmanagement und Qualitätssicherung. Sie koordinieren interne Audits und arbeiten mit der Produktion an der Ursachenanalyse.', jobDetails: { title: 'Leitung Qualitätsmanagement' } });
+  for (const prompt of prompts.slice(4)) {
+    assert.match(prompt, /Qualitätsmanagementbeauftragter \(QMB\) in den ersten Satz/);
+    assert.match(prompt, /Betriebsleitung erst/);
+  }
 });

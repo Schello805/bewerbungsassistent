@@ -1311,13 +1311,19 @@ function getSignatureName(personalData) {
   return closing || name || 'Max Mustermann';
 }
 
+function experiencePriority(title) {
+  const general = 'Beginne mit der belegten Berufserfahrung, die fachlich am besten zur Zielposition passt. Verbinde sie direkt mit einer konkreten Aufgabe der Stelle. Keine allgemeine Interessensbekundung, kein Einstieg über den letzten Job allein wegen seiner Hierarchiestufe.';
+  if (!/qualität|quality|\b(?:qm|qs|qmb|qa|qc)\b/i.test(title || '')) return general;
+  return general + ' Bei dieser Qualitätsposition gehört belegte Praxis als Qualitätsmanagementbeauftragter (QMB) in den ersten Satz. Zeige anschließend an einer belegten Tätigkeit, was diese Erfahrung für die Stelle bedeutet. Eine reine Schulung nicht als Berufspraxis ausgeben. Betriebsleitung erst im späteren Verlauf als ergänzenden Führungsbeleg erwähnen, nicht in den ersten beiden Absätzen.';
+}
+
 function buildAiPrompt({ personalData, jobInput, jobDetails, voice, promptNotes, profile }) {
   const profileContext = buildProfileContext(profile);
   const templateInstruction = getTemplateInstruction(voice);
   const customPromptNotes = String(promptNotes || getSetting('promptNotes', '') || '').trim();
   const source = jobDetails?.source || detectJobSource(jobInput || '');
   const sourceInstruction = source
-    ? `Der Einstieg muss natürlich erwähnen, dass die Ausschreibung auf ${source} gefunden wurde. Beispielhaft: "Ihre Ausschreibung auf ${source} ..." oder eleganter.`
+    ? `Nenne die Quelle ${source} unaufdringlich im ersten Absatz, aber nicht im ersten Satz.`
     : 'Wenn keine Quelle erkennbar ist, erwähne keine Jobbörse.';
   const today = new Intl.DateTimeFormat('de-DE').format(new Date());
   const location = personalData?.location || 'XXX Ort';
@@ -1360,11 +1366,11 @@ ${signatureName}
 - Schreibe niemals Meta-Sätze wie "Der gewünschte Stil ist", "Relevant aus meiner Datenbasis", "Bitte diesen Entwurf prüfen", "Ausgelesene Unterlagen", "Strukturierte Profilanalyse", "An der Stelle erkenne ich" oder Hinweise über diesen Prompt.
 
 Aufbau des Haupttexts:
-1. Einstieg: Quelle nennen, konkrete Stelle nennen, einen nachvollziehbaren Grund nennen, warum die Aufgabe fachlich passt.
+1. Einstieg: ${experiencePriority(jobDetails?.title)}
 2. Matching: 2 bis 3 zentrale Anforderungen der Stelle mit passenden Erfahrungen/Fähigkeiten des Bewerbers verbinden.
 3. Belegabsatz: eine passende berufliche Situation aus dem Profil mit Vorgehen und belegbarer Wirkung darstellen.
 4. Mehrwert: erklären, welche Wirkung der Bewerber im Unternehmen erzeugen kann.
-5. Abschluss: Gesprächswunsch, selbstbewusst und freundlich.
+5. Abschluss: kurzer, selbstbewusster Gesprächswunsch ohne rhetorische Frage. Vermeide im gesamten Brief Ketten von „möchte“, „würde“ und „könnte“. Unterscheide bisherige Leistungen von Vorhaben.
 
 Stil/Vorlage: ${voice || 'klar und professionell'}
 ${templateInstruction}
@@ -1485,6 +1491,7 @@ Du bist ein deutscher Bewerbungsassistent. Überarbeite das vorhandene Anschreib
 
 Aufgabe:
 ${instructions[mode] || instructions.modern}
+${experiencePriority(jobDetails?.title)} Nutze dabei nur die im vorhandenen Text belegten Erfahrungen.
 
 Regeln:
 - Gib ausschließlich den vollständigen überarbeiteten Anschreiben-Text zurück.
