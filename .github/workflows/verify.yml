@@ -34,8 +34,11 @@ jobs:
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           docker build --build-arg BUILD_COUNT="$(git rev-list --count HEAD)" --build-arg BUILD_HASH="$(git rev-parse --short HEAD)" -t "$image:$GITHUB_SHA" .
           docker run -d --name smoke -p 127.0.0.1:8080:80 "$image:$GITHUB_SHA"
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:8080/api/health
-          docker rm -f smoke
+          trap 'docker rm -f smoke' EXIT
+          if ! curl -fsS --max-time 5 --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/api/health; then
+            docker logs smoke
+            exit 1
+          fi
       - name: Geprüftes Image veröffentlichen
         if: github.event_name == 'push'
         env:
